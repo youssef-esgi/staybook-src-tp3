@@ -1,0 +1,7 @@
+# Failles acceptées en connaissance de cause. Une ligne par faille, TOUJOURS avec :
+#   - qui a décidé, et pourquoi elle ne nous concerne pas (ou pourquoi on ne peut pas la corriger) ;
+#   - une date d'expiration : passé cette date, Trivy la signale de nouveau et la CI redevient rouge.
+#
+# Exemple :
+#   # Module mail de nginx, non utilisé par notre configuration (HTTP seulement) — Y. Younes
+#   CVE-2026-00000 exp:2027-01-31

@@ -1,7 +1,11 @@
-# CI du front StayBook : à chaque push sur main qui touche front/,
-#   1. construire l'image (amd64 + arm64) et la pousser sur GitHub Container Registry (ghcr.io) ;
-#   2. écrire le nouveau tag dans overlays/dev/kustomization.yaml du dépôt GitOps (commit + push).
-# Argo CD fait le reste : c'est lui, et lui seul, qui déploie (modèle pull).
+# CI/CD du front StayBook — TP 3 : le pipeline du TP 2, avec un étage sécurité.
+#
+#   1. securite-code     avant de construire : le Dockerfile et les secrets oubliés dans le dépôt
+#   2. build-scan-push   construire → scanner l'image → (si elle passe) publier → inventaire → signer
+#   3. update-gitops     écrire le nouveau tag dans overlays/dev du dépôt GitOps (inchangé)
+#
+# Une étape de sécurité qui échoue arrête tout : l'image n'est pas publiée, rien n'est déployé.
+# Les actions sont épinglées par SHA de commit : un tag (v4) peut être déplacé par un attaquant, pas un SHA.
 name: front
 
 on:
@@ -9,24 +13,53 @@ on:
     branches: [main]
     paths:
       - "front/**"
+      - ".trivyignore"
       - ".github/workflows/front.yml"
   workflow_dispatch:
 
 env:
-  GITOPS_REPO: ${{ github.repository_owner }}/staybook-gitops-tp3
+  # Par défaut <votre-login>/staybook-gitops ; modifiable par une variable de dépôt GITOPS_REPO
+  GITOPS_REPO: ${{ vars.GITOPS_REPO || format('{0}/staybook-gitops', github.repository_owner) }}
+  TRIVY_VERSION: v0.77.0
+  SEVERITES: HIGH,CRITICAL            # ce qui bloque le pipeline
+
+permissions: {}                       # aucun droit par défaut : chaque job demande les siens
 
 jobs:
-  build-push:
-    name: CI — construire et publier l'image
+  securite-code:
+    name: Sécurité 1/2 — Dockerfile et secrets
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+
+      - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567   # v0.3.1
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+
+      - name: Dockerfile — mauvaises configurations
+        run: trivy config --severity "$SEVERITES" --exit-code 1 front/
+
+      - name: Dépôt — secrets oubliés (tokens, clés, mots de passe)
+        if: ${{ !cancelled() }}       # exécuté même si l'étape précédente a échoué : on veut tout voir d'un coup
+        run: trivy fs --scanners secret --exit-code 1 .
+
+  build-scan-push:
+    name: Sécurité 2/2 — construire, scanner, publier, signer
+    needs: securite-code
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write                 # publier l'image sur ghcr.io
+      security-events: write          # envoyer le rapport dans l'onglet Security
+      id-token: write                 # prouver à Sigstore « je suis ce workflow » (signature sans clé)
     outputs:
       image: ${{ steps.meta.outputs.image }}
       tag: ${{ steps.meta.outputs.tag }}
+      digest: ${{ steps.push.outputs.digest }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
 
       - name: Nom de l'image et tag (= commit)
         id: meta
@@ -35,31 +68,77 @@ jobs:
           echo "image=ghcr.io/${owner}/staybook-front" >> "$GITHUB_OUTPUT"
           echo "tag=sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
 
-      - uses: docker/setup-qemu-action@v3        # pour construire l'image arm64 sur un runner amd64
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1     # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069   # v4.4.1
 
+      # --- construire SANS publier : l'image reste sur le runner tant qu'elle n'est pas scannée
+      - name: Build local (pour le scan)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc   # v7.4.0
+        with:
+          context: ./front
+          load: true
+          tags: staybook-front:scan
+
+      - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567   # v0.3.1
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+
+      # --- le rapport complet part dans l'onglet Security, que l'image passe ou non
+      - name: Scan de l'image — rapport SARIF
+        run: trivy image --format sarif --output trivy-image.sarif staybook-front:scan
+
+      - name: Envoyer le rapport dans l'onglet Security
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934   # v4.39.5
+        continue-on-error: true       # l'onglet Security n'existe que sur les dépôts publics
+        with:
+          sarif_file: trivy-image.sarif
+          category: trivy-image
+
+      # --- LA BARRIÈRE : une faille haute ou critique qui a un correctif disponible arrête le pipeline
+      - name: Scan de l'image — barrière
+        run: |
+          trivy image --severity "$SEVERITES" --ignore-unfixed --ignorefile .trivyignore \
+            --exit-code 1 staybook-front:scan
+
+      # --- à partir d'ici, l'image a passé la barrière
       - name: Connexion à ghcr.io
-        uses: docker/login-action@v3
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550   # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build et push
-        uses: docker/build-push-action@v6
+      - name: Build multi-architecture et push
+        id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc   # v7.4.0
         with:
           context: ./front
           platforms: linux/amd64,linux/arm64
           push: true
+          provenance: false           # un seul manifeste par architecture : plus simple à signer et à vérifier
           tags: ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}
+
+      - name: Inventaire de l'image (SBOM, format CycloneDX)
+        run: trivy image --format cyclonedx --output sbom.cdx.json staybook-front:scan
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
+        with:
+          name: sbom-front-${{ steps.meta.outputs.tag }}
+          path: sbom.cdx.json
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab   # v4.1.4
+
+      # --- signer l'image par son empreinte (digest), pas par son tag : un tag peut être réécrit
+      - name: Signer l'image (cosign, sans clé)
+        run: cosign sign --yes "${{ steps.meta.outputs.image }}@${{ steps.push.outputs.digest }}"
 
   update-gitops:
     name: CD — déclarer la nouvelle image en dev (dépôt GitOps)
-    needs: build-push
+    needs: build-scan-push
     runs-on: ubuntu-latest
     steps:
       - name: Cloner le dépôt GitOps
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
         with:
           repository: ${{ env.GITOPS_REPO }}
           token: ${{ secrets.GITOPS_TOKEN }}   # PAT fine-grained, Contents: Read and write sur staybook-gitops
@@ -67,7 +146,7 @@ jobs:
       - name: Changer le tag du front dans overlays/dev
         run: |
           cd overlays/dev
-          kustomize edit set image staybook-front=${{ needs.build-push.outputs.image }}:${{ needs.build-push.outputs.tag }}
+          kustomize edit set image staybook-front=${{ needs.build-scan-push.outputs.image }}:${{ needs.build-scan-push.outputs.tag }}
           git diff
 
       - name: Commit et push
@@ -75,5 +154,5 @@ jobs:
           git config user.name  "staybook-ci"
           git config user.email "ci@staybook.local"
           if git diff --quiet; then echo "overlays/dev déjà à jour, rien à commiter"; exit 0; fi
-          git commit -am "ci(dev): front ${{ needs.build-push.outputs.tag }} (${{ github.repository }}@${GITHUB_SHA::7})"
+          git commit -am "ci(dev): front ${{ needs.build-scan-push.outputs.tag }} (${{ github.repository }}@${GITHUB_SHA::7})"
           git push
