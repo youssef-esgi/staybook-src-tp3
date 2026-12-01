@@ -1,8 +1,11 @@
-# Front StayBook — étape 1 du durcissement (TP 3, partie 2.3) : ne plus tourner en root.
-# Image de base « unprivileged » : nginx y tourne sous l'utilisateur 101 et écoute sur 8080
-# (un utilisateur ordinaire ne peut pas ouvrir un port inférieur à 1024).
-# La version de nginx, elle, n'a pas changé : 1.27, comme avant.
-FROM nginxinc/nginx-unprivileged:1.27-alpine
+# Front StayBook — étape 2 du durcissement (TP 3, partie 2.4) : une image de base à jour.
+# 1. nginx 1.31 au lieu de 1.27 : les failles connues de l'ancienne version sont corrigées.
+# 2. Variante « slim » : moins de paquets installés = moins de failles à corriger demain.
+# 3. apk upgrade : applique les correctifs publiés depuis la construction de l'image de base.
+FROM nginxinc/nginx-unprivileged:1.31-alpine-slim
+
+USER root
+RUN apk upgrade --no-cache
 
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY public /usr/share/nginx/html
