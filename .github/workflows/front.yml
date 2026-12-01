@@ -65,7 +65,7 @@ jobs:
         id: meta
         run: |
           owner=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
-          echo "image=ghcr.io/${owner}/staybook-front" >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/${owner}/staybook-front-tp3" >> "$GITHUB_OUTPUT"
           echo "tag=sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1     # v4.4.0
