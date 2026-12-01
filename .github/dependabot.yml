@@ -1,0 +1,14 @@
+# Dependabot : chaque semaine, GitHub regarde si une version plus récente existe et ouvre une pull request.
+#   - docker          : l'image de base du Dockerfile du front (FROM ...)
+#   - github-actions  : les actions du workflow (et met à jour leur SHA épinglé)
+# Aucune IA ici : une règle simple et prévisible (« il existe une version plus récente »).
+version: 2
+updates:
+  - package-ecosystem: docker
+    directory: /front
+    schedule:
+      interval: weekly
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
